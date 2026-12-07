@@ -27,7 +27,7 @@ export function matchesContact(c: Contact, query: string, field: SearchField): b
     if (qd.length < 3) return false;
     return c.phones.some((p) => {
       const pd = normalizePhone(p.value);
-      return pd.includes(qd) || qd.includes(pd);
+      return pd.length > 0 && (pd.includes(qd) || qd.includes(pd));
     });
   };
   switch (field) {

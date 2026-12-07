@@ -102,7 +102,9 @@ export class ContactStore {
     const newToken = parseSyncToken(text);
     const incomplete = () => new DavError("server_error", "The address book snapshot could not be verified. No scoped contacts are available until it can be refreshed.");
     if (strict && !newToken) throw incomplete();
-    const toFetch: string[] = [];
+    const changed = new Set<string>();
+    const removed = new Set<string>();
+    const projected = new Set(this.entries.keys());
     const expected = new Map<string, string>();
     const seenUIDs = new Set<string>();
     const bookPath = new URL(book.href).pathname.replace(/\/+$/, "");
@@ -121,7 +123,8 @@ export class ContactStore {
       }
       if (r.status === 404 || (r.propstats.length > 0 && r.propstats.every((p) => p.status === 404))) {
         if (strict) throw incomplete();
-        this.removeLocal(href);
+        removed.add(href);
+        projected.delete(href);
         continue;
       }
       const prop = okProp(r);
@@ -131,11 +134,14 @@ export class ContactStore {
         expected.set(href, etag);
       }
       const cur = this.entries.get(href);
-      if (!cur || !etag || cur.etag !== etag) toFetch.push(href);
+      projected.add(href);
+      if (!cur || !etag || cur.etag !== etag) changed.add(href);
     }
-    if (this.entries.size + toFetch.length > this.opts.maxContacts) {
+    if (projected.size > this.opts.maxContacts) {
       throw new DavError("server_error", `Address book has more than maxContacts (${this.opts.maxContacts}) entries; raise the limit in plugin config`);
     }
+    for (const href of removed) this.removeLocal(href);
+    const toFetch = [...changed].filter((href) => projected.has(href));
     for (let i = 0; i < toFetch.length; i += this.opts.multigetChunk) {
       const chunk = toFetch.slice(i, i + this.opts.multigetChunk);
       const { responses: got } = await this.client.report(book.href, multigetBody(chunk.map((h) => new URL(h).pathname)), "1", strict);
