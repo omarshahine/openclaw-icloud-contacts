@@ -231,10 +231,20 @@ export async function handleCreate(ctx: Context, raw: ContactInput): Promise<{ c
   const book = ctx.store.addressbook!;
   const href = `${book.href}${uid}.vcf`;
   await ctx.session.client.put(href, vcard, { ifNoneMatch: "*" });
-  const stored = await ctx.session.client.get(href);
-  const entry = ctx.store.upsertLocal(href, stored.etag, stored.text);
-  if (!entry.contact) throw new DavError("server_error", `Created card could not be parsed back: ${entry.parseError}`);
-  return { contact: entry.contact };
+  const entry = await confirmCreate(ctx, href, uid, "contact");
+  return { contact: entry.contact! };
+}
+
+async function confirmCreate(ctx: Context, href: string, uid: string, kind: "contact" | "group"): Promise<Entry> {
+  try {
+    const stored = await ctx.session.client.get(href);
+    const entry = ctx.store.upsertLocal(href, stored.etag, stored.text);
+    if (entry[kind]?.id === uid) return entry;
+  } catch {
+    // PUT succeeded. A readback failure must not invite an automatic duplicate.
+  }
+  ctx.store.reset();
+  throw new DavError("write_unconfirmed", `The create was acknowledged, but the stored ${kind} could not be confirmed. Generated ID: ${uid}. Check this ID before attempting another create.`);
 }
 
 function isStrongEtag(etag: unknown): etag is string {
@@ -319,6 +329,26 @@ export interface GroupsParams {
   limit?: number | null;
 }
 
+type WritableGroupEntry = Entry & { etag: string; group: GroupCard };
+
+/** A refreshed resource must still be the selected group before using its version. */
+async function writableGroupEntry(ctx: Context, entry: Entry, uid: string, force = false): Promise<WritableGroupEntry> {
+  if (force || !isStrongEtag(entry.etag)) {
+    try {
+      const fresh = await ctx.session.client.get(entry.href);
+      entry = ctx.store.upsertLocal(entry.href, fresh.etag, fresh.text);
+    } catch (error) {
+      ctx.store.reset();
+      throw error;
+    }
+  }
+  if (!isStrongEtag(entry.etag) || entry.group?.id !== uid) {
+    ctx.store.reset();
+    throw new DavError("conflict", "The selected group identity or strong ETag could not be confirmed. No further write was sent. Re-read the group before retrying.");
+  }
+  return entry as WritableGroupEntry;
+}
+
 export async function handleGroups(ctx: Context, raw: GroupsParams) {
   const p = stripNulls(raw);
   if (p.action === "list" || p.action === "members") ctx = await forRead(ctx);
@@ -346,9 +376,8 @@ export async function handleGroups(ctx: Context, raw: GroupsParams) {
       const href = `${book.href}${uid}.vcf`;
       const ids = await validContactIds(ctx, p.contactIds ?? []);
       await ctx.session.client.put(href, buildGroupCard(p.name.trim(), uid, ids), { ifNoneMatch: "*" });
-      const stored = await ctx.session.client.get(href);
-      const entry = ctx.store.upsertLocal(href, stored.etag, stored.text);
-      return { created: true, group: entry.group ? { id: entry.group.id, name: entry.group.name, memberCount: entry.group.memberIds.length } : { id: uid, name: p.name } };
+      const entry = await confirmCreate(ctx, href, uid, "group");
+      return { created: true, group: { id: entry.group!.id, name: entry.group!.name, memberCount: entry.group!.memberIds.length } };
     }
     case "add":
     case "remove": {
@@ -357,19 +386,18 @@ export async function handleGroups(ctx: Context, raw: GroupsParams) {
       if (!p.contactIds?.length) throw invalidInput(`contactIds is required for ${p.action}`);
       const g = resolveGroup(ctx, p.group);
       const ids = await validContactIds(ctx, p.contactIds);
-      const entry = ctx.store.groupEntries().find((e) => e.group!.id === g.id)!;
-      const current = new Set(g.memberIds);
+      const entry = await writableGroupEntry(ctx, ctx.store.groupEntries().find((e) => e.group!.id === g.id)!, g.id);
+      const current = new Set(entry.group.memberIds);
       for (const id of ids) p.action === "add" ? current.add(id) : current.delete(id);
       const vcard = setGroupMembers(entry.text, [...current]);
       try {
-        await ctx.session.client.put(entry.href, vcard, entry.etag ? { ifMatch: entry.etag } : {});
+        await ctx.session.client.put(entry.href, vcard, { ifMatch: entry.etag });
       } catch (err) {
         if (err instanceof DavError && err.code === "conflict") {
-          const fresh = await ctx.session.client.get(entry.href);
-          const fe = ctx.store.upsertLocal(entry.href, fresh.etag, fresh.text);
-          const cur2 = new Set(fe.group?.memberIds ?? []);
+          const fe = await writableGroupEntry(ctx, entry, g.id, true);
+          const cur2 = new Set(fe.group.memberIds);
           for (const id of ids) p.action === "add" ? cur2.add(id) : cur2.delete(id);
-          await ctx.session.client.put(entry.href, setGroupMembers(fe.text, [...cur2]), fe.etag ? { ifMatch: fe.etag } : {});
+          await writeExistingContact(ctx, () => ctx.session.client.put(entry.href, setGroupMembers(fe.text, [...cur2]), { ifMatch: fe.etag }));
         } else throw err;
       }
       const stored = await ctx.session.client.get(entry.href);
@@ -380,8 +408,8 @@ export async function handleGroups(ctx: Context, raw: GroupsParams) {
       assertWritable(ctx);
       if (!p.group) throw invalidInput("group is required for delete");
       const g = resolveGroup(ctx, p.group);
-      const entry = ctx.store.groupEntries().find((e) => e.group!.id === g.id)!;
-      await ctx.session.client.delete(entry.href, entry.etag ? { ifMatch: entry.etag } : {});
+      const entry = await writableGroupEntry(ctx, ctx.store.groupEntries().find((e) => e.group!.id === g.id)!, g.id);
+      await writeExistingContact(ctx, () => ctx.session.client.delete(entry.href, { ifMatch: entry.etag }));
       ctx.store.removeLocal(entry.href);
       return { deleted: true, group: { id: g.id, name: g.name } };
     }
