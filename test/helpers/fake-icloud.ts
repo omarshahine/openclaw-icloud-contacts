@@ -130,7 +130,7 @@ export class FakeICloud {
         // iCloud includes the collection itself, without a trailing slash
         if (!since) items.push(response(this.cardPath.replace(/\/$/, ""), `<D:getetag>"col"</D:getetag>`));
         for (const [objUrl, obj] of this.objects) if (obj.seq > since) items.push(response(new URL(objUrl).pathname, `<D:getetag>${esc(obj.etag)}</D:getetag>`));
-        for (const [objUrl, delSeq] of this.deleted) if (delSeq > since && !this.objects.has(objUrl)) items.push(`<D:response><D:href>${esc(new URL(objUrl).pathname)}</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response>`);
+        for (const [objUrl, delSeq] of this.deleted) if (tokenIn && delSeq > since && !this.objects.has(objUrl)) items.push(`<D:response><D:href>${esc(new URL(objUrl).pathname)}</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response>`);
         return xml(207, multistatus(items, `<D:sync-token>${this.token()}</D:sync-token>`));
       }
       if (b.includes("addressbook-multiget")) {

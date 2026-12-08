@@ -126,6 +126,7 @@ export class ContactStore {
   private async syncOnce(generation: number): Promise<void> {
     const book = this.book!;
     const strict = this.opts.strictSnapshot;
+    const full = !this.syncToken;
     const { responses, text } = await this.client.report(book.href, syncCollectionBody(this.syncToken), "1", strict);
     this.assertGeneration(generation);
     const newToken = parseSyncToken(text);
@@ -133,7 +134,7 @@ export class ContactStore {
     if (strict && !newToken) throw incomplete();
     const changed = new Set<string>();
     const removed = new Set<string>();
-    const projected = new Set(this.entries.keys());
+    const projected = new Set(full ? [] : this.entries.keys());
     const expected = new Map<string, string>();
     const seenUIDs = new Set<string>();
     const bookPath = new URL(book.href).pathname.replace(/\/+$/, "");
@@ -169,6 +170,8 @@ export class ContactStore {
     if (projected.size > this.opts.maxContacts) {
       throw new DavError("server_error", `Address book has more than maxContacts (${this.opts.maxContacts}) entries; raise the limit in plugin config`);
     }
+    // Full listings describe current resources and need not include tombstones.
+    if (full) for (const href of this.entries.keys()) if (!projected.has(href)) removed.add(href);
     for (const href of removed) this.removeLocal(href);
     const toFetch = [...changed].filter((href) => projected.has(href));
     for (let i = 0; i < toFetch.length; i += this.opts.multigetChunk) {

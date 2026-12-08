@@ -114,6 +114,24 @@ describe("follow-up regressions", () => {
     }
   });
 
+  it("drops a deleted group from a tokenless cache after a conflict-retried add", async () => {
+    const fake = new FakeICloud();
+    const href = fake.seed("group.vcf", groupCard("group", "Example", []));
+    fake.seed("target.vcf", vcard({ uid: "target", given: "Target" }));
+    const ctx = context(fake);
+    await handleList(ctx, {});
+    ctx.store.opts.minRefreshIntervalMs = Number.MAX_SAFE_INTEGER;
+    // Make the cached ETag stale so add takes its conflict retry path.
+    fake.seed("group.vcf", groupCard("group", "Example", ["unrelated"]));
+    await handleGroups(ctx, { action: "add", group: "group", contactIds: ["target"] });
+    expect(fake.log.filter((r) => r.method === "PUT")).toHaveLength(2);
+    expect(ctx.store.byHref(href)?.group?.memberIds).toEqual(["unrelated", "target"]);
+    await ctx.session.client.delete(href);
+    expect(await handleGroups(ctx, { action: "list" })).toEqual({ count: 0, groups: [] });
+    expect(ctx.store.byHref(href)).toBeUndefined();
+    expect((await handleList(ctx, {})).contacts.map((c) => c.id)).toEqual(["target"]);
+  });
+
   it("coalesces reads into the full sync after an expired token", async () => {
     const fake = new FakeICloud();
     fake.seed("one.vcf", vcard({ uid: "one", given: "First" }));
