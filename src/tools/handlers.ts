@@ -387,22 +387,34 @@ export async function handleGroups(ctx: Context, raw: GroupsParams) {
       const g = resolveGroup(ctx, p.group);
       const ids = await validContactIds(ctx, p.contactIds);
       const entry = await writableGroupEntry(ctx, ctx.store.groupEntries().find((e) => e.group!.id === g.id)!, g.id);
-      const current = new Set(entry.group.memberIds);
+      let current = new Set(entry.group.memberIds);
       for (const id of ids) p.action === "add" ? current.add(id) : current.delete(id);
       const vcard = setGroupMembers(entry.text, [...current]);
       try {
-        await ctx.session.client.put(entry.href, vcard, { ifMatch: entry.etag });
+        await writeExistingContact(ctx, () => ctx.session.client.put(entry.href, vcard, { ifMatch: entry.etag }));
       } catch (err) {
         if (err instanceof DavError && err.code === "conflict") {
           const fe = await writableGroupEntry(ctx, entry, g.id, true);
           const cur2 = new Set(fe.group.memberIds);
           for (const id of ids) p.action === "add" ? cur2.add(id) : cur2.delete(id);
           await writeExistingContact(ctx, () => ctx.session.client.put(entry.href, setGroupMembers(fe.text, [...cur2]), { ifMatch: fe.etag }));
+          current = cur2;
         } else throw err;
       }
-      const stored = await ctx.session.client.get(entry.href);
-      const updated = ctx.store.upsertLocal(entry.href, stored.etag, stored.text);
-      return { updated: true, group: { id: g.id, name: g.name, memberCount: updated.group?.memberIds.length ?? current.size } };
+      let updated: Entry;
+      try {
+        const stored = await ctx.session.client.get(entry.href);
+        updated = ctx.store.upsertLocal(entry.href, stored.etag, stored.text);
+        if (updated.group?.id !== g.id) throw new Error("Group identity changed");
+        const members = new Set(updated.group.memberIds);
+        if (members.size !== current.size || ![...current].every((id) => members.has(id))) {
+          throw new Error("Group membership change could not be confirmed");
+        }
+      } catch {
+        ctx.store.reset();
+        throw new DavError("write_unconfirmed", "The update was acknowledged, but the stored group could not be confirmed. Check it before attempting another update.");
+      }
+      return { updated: true, group: { id: updated.group!.id, name: updated.group!.name, memberCount: updated.group!.memberIds.length } };
     }
     case "delete": {
       assertWritable(ctx);

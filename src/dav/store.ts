@@ -42,6 +42,9 @@ export class ContactStore {
   private syncToken?: string;
   private lastRefreshAt = 0;
   private inflight?: Promise<void>;
+  private inflightGeneration?: number;
+  private inflightOwner?: object;
+  private generation = 0;
   private book?: AddressbookInfo;
   private uidIndex = new Map<string, string>(); // uid -> href
 
@@ -56,6 +59,7 @@ export class ContactStore {
 
   /** Force a full resync next time (e.g. after discovery invalidation). */
   reset(): void {
+    this.generation++;
     this.entries.clear();
     this.uidIndex.clear();
     this.syncToken = undefined;
@@ -73,38 +77,64 @@ export class ContactStore {
 
   async refresh(force = false): Promise<void> {
     if (!force && this.syncToken && Date.now() - this.lastRefreshAt < this.opts.minRefreshIntervalMs) return;
-    if (this.inflight) return this.inflight;
-    this.inflight = (async () => {
+    if (this.inflight && this.inflightGeneration === this.generation) return this.inflight;
+    let generation = this.generation;
+    this.inflightGeneration = generation;
+    const owner = {};
+    this.inflightOwner = owner;
+    const inflight = (async () => {
       try {
-        this.book = await this.session.getPrimary();
+        const book = await this.session.getPrimary();
+        this.assertGeneration(generation);
+        this.book = book;
         try {
-          await this.syncOnce();
+          await this.syncOnce(generation);
         } catch (e) {
+          this.assertGeneration(generation);
           // Invalid/expired token (iCloud answers 412 or 403): full resync once.
           if (this.syncToken && e instanceof DavError && (e.status === 412 || e.status === 403 || e.code === "conflict")) {
             this.reset();
-            this.book = await this.session.getPrimary();
-            await this.syncOnce();
+            generation = this.generation;
+            this.inflightGeneration = generation;
+            const book = await this.session.getPrimary();
+            this.assertGeneration(generation);
+            this.book = book;
+            await this.syncOnce(generation);
           } else throw e;
         }
+        this.assertGeneration(generation);
         this.lastRefreshAt = Date.now();
       } finally {
-        this.inflight = undefined;
+        // An invalidated refresh may finish after its replacement started.
+        if (this.inflightOwner === owner) {
+          this.inflight = undefined;
+          this.inflightGeneration = undefined;
+          this.inflightOwner = undefined;
+        }
       }
     })();
-    return this.inflight;
+    this.inflight = inflight;
+    return inflight;
   }
 
-  private async syncOnce(): Promise<void> {
+  private assertGeneration(generation: number): void {
+    if (generation !== this.generation) {
+      throw new DavError("server_error", "The address book cache was invalidated during refresh. Retry the read to obtain a fresh snapshot.");
+    }
+  }
+
+  private async syncOnce(generation: number): Promise<void> {
     const book = this.book!;
     const strict = this.opts.strictSnapshot;
+    const full = !this.syncToken;
     const { responses, text } = await this.client.report(book.href, syncCollectionBody(this.syncToken), "1", strict);
+    this.assertGeneration(generation);
     const newToken = parseSyncToken(text);
     const incomplete = () => new DavError("server_error", "The address book snapshot could not be verified. No scoped contacts are available until it can be refreshed.");
     if (strict && !newToken) throw incomplete();
     const changed = new Set<string>();
     const removed = new Set<string>();
-    const projected = new Set(this.entries.keys());
+    const projected = new Set(full ? [] : this.entries.keys());
     const expected = new Map<string, string>();
     const seenUIDs = new Set<string>();
     const bookPath = new URL(book.href).pathname.replace(/\/+$/, "");
@@ -140,11 +170,14 @@ export class ContactStore {
     if (projected.size > this.opts.maxContacts) {
       throw new DavError("server_error", `Address book has more than maxContacts (${this.opts.maxContacts}) entries; raise the limit in plugin config`);
     }
+    // Full listings describe current resources and need not include tombstones.
+    if (full) for (const href of this.entries.keys()) if (!projected.has(href)) removed.add(href);
     for (const href of removed) this.removeLocal(href);
     const toFetch = [...changed].filter((href) => projected.has(href));
     for (let i = 0; i < toFetch.length; i += this.opts.multigetChunk) {
       const chunk = toFetch.slice(i, i + this.opts.multigetChunk);
       const { responses: got } = await this.client.report(book.href, multigetBody(chunk.map((h) => new URL(h).pathname)), "1", strict);
+      this.assertGeneration(generation);
       const pending = new Set(chunk);
       for (const r of got) {
         const href = this.client.resolve(r.href, book.href);

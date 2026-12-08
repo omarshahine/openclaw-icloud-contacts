@@ -27,6 +27,11 @@ jobs:
       - name: Install clawhub CLI
         run: npm install -g clawhub
 
+      - name: Install + build (compile TS so clawhub validator finds dist/)
+        run: |
+          npm ci
+          npm run build
+
       - name: Authenticate
         run: clawhub login --token "${{ secrets.CLAWHUB_TOKEN }}" --no-browser
 
@@ -42,11 +47,6 @@ jobs:
             MSG=$(git log -1 --format='%s')
           fi
           echo "text=$MSG" >> "$GITHUB_OUTPUT"
-
-      - name: Install + build (compile TS so clawhub validator finds dist/)
-        run: |
-          npm ci
-          npm run build
 
       - name: Publish to ClawHub
         run: |
