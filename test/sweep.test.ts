@@ -100,6 +100,42 @@ describe("follow-up regressions", () => {
     }
   });
 
+  it.each(["add", "remove"] as const)("invalidates group cache after an uncertain initial %s PUT", async (action) => {
+    const fake = new FakeICloud();
+    const href = fake.seed("group.vcf", groupCard("group", "Example", []));
+    fake.seed("contact.vcf", vcard({ uid: "contact", given: "Example" }));
+    let writes = 0;
+    const ctx = context(fake, async (url, init) => {
+      if (init.method === "PUT") {
+        writes++;
+        await fake.fetch(url, init);
+        throw new TypeError("Connection lost");
+      }
+      return fake.fetch(url, init);
+    });
+    await expect(handleGroups(ctx, { action, group: "group", contactIds: ["contact"] })).rejects.toMatchObject({ code: "write_unconfirmed" });
+    expect(writes).toBe(1);
+    expect(fake.objects.has(href)).toBe(true);
+    expect(ctx.store.size).toBe(0);
+  });
+
+  it.each(["add", "remove"] as const)("rejects untrustworthy group readback after %s", async (action) => {
+    for (const result of ["missing", "malformed", "contact", "different"] as const) {
+      const fake = new FakeICloud();
+      const href = fake.seed("group.vcf", groupCard("group", "Example", []));
+      fake.seed("contact.vcf", vcard({ uid: "contact", given: "Example" }));
+      const ctx = context(fake, async (url, init) => {
+        if (init.method !== "GET" || url !== href) return fake.fetch(url, init);
+        if (result === "missing") return new Response(null, { status: 404 });
+        return new Response(result === "malformed" ? "invalid" : result === "contact"
+          ? vcard({ uid: "group", given: "Example" }) : groupCard("other", "Example", []));
+      });
+      await expect(handleGroups(ctx, { action, group: "group", contactIds: ["contact"] })).rejects.toMatchObject({ code: "write_unconfirmed" });
+      expect(fake.log.filter((r) => r.method === "PUT")).toHaveLength(1);
+      expect(ctx.store.size).toBe(0);
+    }
+  });
+
   it.each(["weak", "contact", "different"] as const)("does not retry a conflicted group update against a %s readback", async (result) => {
     const fake = new FakeICloud();
     const href = fake.seed("group.vcf", groupCard("group", "Example", []));
@@ -172,6 +208,7 @@ describe("release and installation regressions", () => {
     expect(workflow).toContain('scripts/check-versions.sh "$GITHUB_REF_NAME"');
     expect(workflow.indexOf("scripts/check-versions.sh")).toBeLessThan(workflow.indexOf("npm run build"));
     expect(workflow).not.toContain("writeFileSync");
+    expect(workflow.indexOf("npm ci")).toBeLessThan(workflow.indexOf("clawhub login"));
   });
 
   it.each(["ci.yml", "plugin-inspector.yml"])("requires reproducible dependency installation in %s", (file) => {
