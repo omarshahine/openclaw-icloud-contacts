@@ -120,17 +120,19 @@ describe("follow-up regressions", () => {
   });
 
   it.each(["add", "remove"] as const)("rejects untrustworthy group readback after %s", async (action) => {
-    for (const result of ["missing", "malformed", "contact", "different"] as const) {
+    for (const result of ["missing", "malformed", "contact", "different", "wrong-membership"] as const) {
       const fake = new FakeICloud();
       const href = fake.seed("group.vcf", groupCard("group", "Example", []));
       fake.seed("contact.vcf", vcard({ uid: "contact", given: "Example" }));
+      fake.seed("second.vcf", vcard({ uid: "second", given: "Second" }));
       const ctx = context(fake, async (url, init) => {
         if (init.method !== "GET" || url !== href) return fake.fetch(url, init);
         if (result === "missing") return new Response(null, { status: 404 });
         return new Response(result === "malformed" ? "invalid" : result === "contact"
-          ? vcard({ uid: "group", given: "Example" }) : groupCard("other", "Example", []));
+          ? vcard({ uid: "group", given: "Example" }) : result === "wrong-membership" ? groupCard("group", "Example", action === "add" ? ["contact"] : ["second"])
+          : groupCard("other", "Example", []));
       });
-      await expect(handleGroups(ctx, { action, group: "group", contactIds: ["contact"] })).rejects.toMatchObject({ code: "write_unconfirmed" });
+      await expect(handleGroups(ctx, { action, group: "group", contactIds: ["contact", "second"] })).rejects.toMatchObject({ code: "write_unconfirmed" });
       expect(fake.log.filter((r) => r.method === "PUT")).toHaveLength(1);
       expect(ctx.store.size).toBe(0);
     }
@@ -208,7 +210,12 @@ describe("release and installation regressions", () => {
     expect(workflow).toContain('scripts/check-versions.sh "$GITHUB_REF_NAME"');
     expect(workflow.indexOf("scripts/check-versions.sh")).toBeLessThan(workflow.indexOf("npm run build"));
     expect(workflow).not.toContain("writeFileSync");
-    expect(workflow.indexOf("npm ci")).toBeLessThan(workflow.indexOf("clawhub login"));
+    const install = workflow.indexOf("npm ci");
+    const build = workflow.indexOf("npm run build");
+    const login = workflow.indexOf("clawhub login");
+    for (const step of [install, build, login]) expect(step).toBeGreaterThanOrEqual(0);
+    expect(install).toBeLessThan(build);
+    expect(build).toBeLessThan(login);
   });
 
   it.each(["ci.yml", "plugin-inspector.yml"])("requires reproducible dependency installation in %s", (file) => {

@@ -405,6 +405,10 @@ export async function handleGroups(ctx: Context, raw: GroupsParams) {
         const stored = await ctx.session.client.get(entry.href);
         updated = ctx.store.upsertLocal(entry.href, stored.etag, stored.text);
         if (updated.group?.id !== g.id) throw new Error("Group identity changed");
+        const members = new Set(updated.group.memberIds);
+        if (!ids.every((id) => p.action === "add" ? members.has(id) : !members.has(id))) {
+          throw new Error("Group membership change could not be confirmed");
+        }
       } catch {
         ctx.store.reset();
         throw new DavError("write_unconfirmed", "The update was acknowledged, but the stored group could not be confirmed. Check it before attempting another update.");
