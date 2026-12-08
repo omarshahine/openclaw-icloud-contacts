@@ -104,21 +104,26 @@ export function parseVCard(text: string): VCard {
   }
   const props: VProperty[] = [];
   let inside = false;
+  let complete = false;
   for (const line of lines) {
     if (!line) continue;
     const p = parseContentLine(unfold(line).join(""));
     if (p.name === "BEGIN" && p.value.trim().toUpperCase() === "VCARD") {
-      if (inside) break; // nested VCARD not supported; stop
+      if (inside) throw new Error("Nested vCard is not supported");
       inside = true;
       continue;
     }
-    if (p.name === "END" && p.value.trim().toUpperCase() === "VCARD") break;
+    if (p.name === "END" && p.value.trim().toUpperCase() === "VCARD") {
+      complete = inside;
+      break;
+    }
     if (inside) {
       originalProperties.set(p, { snapshot: JSON.stringify(p), raw: line });
       props.push(p);
     }
   }
   if (!inside) throw new Error("Not a vCard (missing BEGIN:VCARD)");
+  if (!complete) throw new Error("Incomplete vCard (missing END:VCARD)");
   return { props };
 }
 

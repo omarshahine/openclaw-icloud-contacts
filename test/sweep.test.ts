@@ -39,6 +39,37 @@ describe("follow-up regressions", () => {
     expect((await handleList(ctx, {})).contacts.map((c) => c.id)).toEqual(["two"]);
   });
 
+  it.each(["sync-collection", "addressbook-multiget"])("discards a reset refresh delayed at %s", async (stage) => {
+    const fake = new FakeICloud();
+    fake.seed("one.vcf", vcard({ uid: "one", given: "First" }));
+    fake.seed("two.vcf", vcard({ uid: "two", given: "Second" }));
+    let delay = false;
+    let release!: () => void;
+    let reached!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const started = new Promise<void>((resolve) => { reached = resolve; });
+    const ctx = context(fake, async (url, init) => {
+      const response = await fake.fetch(url, init);
+      if (delay && init.method === "REPORT" && String(init.body).includes(stage)) {
+        delay = false;
+        reached();
+        await gate;
+      }
+      return response;
+    });
+    await handleList(ctx, {});
+    fake.seed("one.vcf", vcard({ uid: "one", given: "Changed" }));
+    delay = true;
+    const pending = ctx.store.refresh(true);
+    await started;
+    ctx.store.reset();
+    release();
+    await expect(pending).rejects.toMatchObject({ code: "server_error" });
+    expect(ctx.store.size).toBe(0);
+    ctx.store.opts.minRefreshIntervalMs = Number.MAX_SAFE_INTEGER;
+    expect((await handleList(ctx, {})).contacts.map((c) => c.id).sort()).toEqual(["one", "two"]);
+  });
+
   it.each(["contact", "group"] as const)("marks acknowledged %s creates unconfirmed when readback is not trustworthy", async (kind) => {
     for (const result of ["missing", "malformed", "wrong-uid", "wrong-kind"] as const) {
       const fake = new FakeICloud();
@@ -120,7 +151,7 @@ describe("follow-up regressions", () => {
   });
 
   it.each(["add", "remove"] as const)("rejects untrustworthy group readback after %s", async (action) => {
-    for (const result of ["missing", "malformed", "contact", "different", "wrong-membership"] as const) {
+    for (const result of ["missing", "malformed", "contact", "different", "wrong-membership", "truncated"] as const) {
       const fake = new FakeICloud();
       const href = fake.seed("group.vcf", groupCard("group", "Example", []));
       fake.seed("contact.vcf", vcard({ uid: "contact", given: "Example" }));
@@ -128,7 +159,7 @@ describe("follow-up regressions", () => {
       const ctx = context(fake, async (url, init) => {
         if (init.method !== "GET" || url !== href) return fake.fetch(url, init);
         if (result === "missing") return new Response(null, { status: 404 });
-        return new Response(result === "malformed" ? "invalid" : result === "contact"
+        return new Response(result === "truncated" ? groupCard("group", "Example", []).replace("END:VCARD", "") : result === "malformed" ? "invalid" : result === "contact"
           ? vcard({ uid: "group", given: "Example" }) : result === "wrong-membership" ? groupCard("group", "Example", action === "add" ? ["contact"] : ["second"])
           : groupCard("other", "Example", []));
       });
