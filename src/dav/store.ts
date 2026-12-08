@@ -42,6 +42,8 @@ export class ContactStore {
   private syncToken?: string;
   private lastRefreshAt = 0;
   private inflight?: Promise<void>;
+  private inflightGeneration?: number;
+  private inflightOwner?: object;
   private generation = 0;
   private book?: AddressbookInfo;
   private uidIndex = new Map<string, string>(); // uid -> href
@@ -75,9 +77,12 @@ export class ContactStore {
 
   async refresh(force = false): Promise<void> {
     if (!force && this.syncToken && Date.now() - this.lastRefreshAt < this.opts.minRefreshIntervalMs) return;
-    if (this.inflight) return this.inflight;
+    if (this.inflight && this.inflightGeneration === this.generation) return this.inflight;
     let generation = this.generation;
-    this.inflight = (async () => {
+    this.inflightGeneration = generation;
+    const owner = {};
+    this.inflightOwner = owner;
+    const inflight = (async () => {
       try {
         const book = await this.session.getPrimary();
         this.assertGeneration(generation);
@@ -90,6 +95,7 @@ export class ContactStore {
           if (this.syncToken && e instanceof DavError && (e.status === 412 || e.status === 403 || e.code === "conflict")) {
             this.reset();
             generation = this.generation;
+            this.inflightGeneration = generation;
             const book = await this.session.getPrimary();
             this.assertGeneration(generation);
             this.book = book;
@@ -99,10 +105,16 @@ export class ContactStore {
         this.assertGeneration(generation);
         this.lastRefreshAt = Date.now();
       } finally {
-        this.inflight = undefined;
+        // An invalidated refresh may finish after its replacement started.
+        if (this.inflightOwner === owner) {
+          this.inflight = undefined;
+          this.inflightGeneration = undefined;
+          this.inflightOwner = undefined;
+        }
       }
     })();
-    return this.inflight;
+    this.inflight = inflight;
+    return inflight;
   }
 
   private assertGeneration(generation: number): void {

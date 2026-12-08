@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, copyFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -68,6 +68,50 @@ describe("follow-up regressions", () => {
     expect(ctx.store.size).toBe(0);
     ctx.store.opts.minRefreshIntervalMs = Number.MAX_SAFE_INTEGER;
     expect((await handleList(ctx, {})).contacts.map((c) => c.id).sort()).toEqual(["one", "two"]);
+  });
+
+  it.each(["sync-collection", "addressbook-multiget"])("keeps a fresh refresh after reset while an old %s settles", async (stage) => {
+    const fake = new FakeICloud();
+    fake.seed("one.vcf", vcard({ uid: "one", given: "First" }));
+    fake.seed("two.vcf", vcard({ uid: "two", given: "Second" }));
+    const releases: (() => void)[] = [];
+    const gates = [0, 1].map(() => new Promise<void>((resolve) => { releases.push(resolve); }));
+    let delayed = 0;
+    let pause = false;
+    const ctx = context(fake, async (url, init) => {
+      const response = await fake.fetch(url, init);
+      if (pause && init.method === "REPORT" && String(init.body).includes(stage)) {
+        const index = delayed++;
+        if (index < gates.length) await gates[index];
+      }
+      return response;
+    });
+    await handleList(ctx, {});
+    fake.seed("one.vcf", vcard({ uid: "one", given: "Changed" }));
+    pause = true;
+    const old = ctx.store.refresh(true).catch((error) => error);
+    const reads: Promise<unknown>[] = [];
+    try {
+      await vi.waitFor(() => expect(delayed).toBe(1));
+      ctx.store.reset();
+      const fresh = handleList(ctx, {});
+      reads.push(fresh.catch((error) => error));
+      await vi.waitFor(() => expect(delayed).toBe(2));
+      releases[0]();
+      expect(await old).toMatchObject({ code: "server_error" });
+      const joined = handleList(ctx, {});
+      reads.push(joined.catch((error) => error));
+      // A cleared newer promise would cause a third REPORT here.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(delayed).toBe(2);
+      releases[1]();
+      for (const read of [fresh, joined]) {
+        expect((await read).contacts.map((c) => c.id).sort()).toEqual(["one", "two"]);
+      }
+    } finally {
+      for (const release of releases) release();
+      await Promise.all([old, ...reads]);
+    }
   });
 
   it.each(["contact", "group"] as const)("marks acknowledged %s creates unconfirmed when readback is not trustworthy", async (kind) => {

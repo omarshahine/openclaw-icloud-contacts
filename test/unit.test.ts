@@ -47,6 +47,10 @@ const APPLE_CARD = [
 ].join("\r\n");
 
 describe("vcard component", () => {
+  it("rejects a nested card even when it has a closing marker", () => {
+    expect(() => parseVCard("BEGIN:VCARD\r\nVERSION:3.0\r\nBEGIN:VCARD\r\nUID:example\r\nEND:VCARD\r\n")).toThrow(/nested/i);
+  });
+
   it("parses groups, repeated params, and quoted params", () => {
     const p = parseContentLine('item1.EMAIL;type=INTERNET;type=pref;X-FOO="a;b":me@x.com');
     expect(p.group).toBe("item1");
