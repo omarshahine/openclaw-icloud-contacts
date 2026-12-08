@@ -114,6 +114,73 @@ describe("follow-up regressions", () => {
     }
   });
 
+  it("coalesces reads into the full sync after an expired token", async () => {
+    const fake = new FakeICloud();
+    fake.seed("one.vcf", vcard({ uid: "one", given: "First" }));
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let recovering = false;
+    let fullListings = 0;
+    const ctx = context(fake, async (url, init) => {
+      const response = await fake.fetch(url, init);
+      if (recovering && init.method === "REPORT" && String(init.body).includes("sync-collection") && response.status === 207) {
+        fullListings++;
+        await gate;
+      }
+      return response;
+    });
+    await handleList(ctx, {});
+    fake.seed("two.vcf", vcard({ uid: "two", given: "Second" }));
+    fake.expireTokenOnce = true;
+    recovering = true;
+    const first = ctx.store.refresh(true);
+    const settledFirst = first.catch((error) => error);
+    let second: Promise<void> | undefined;
+    try {
+      await vi.waitFor(() => expect(fullListings).toBe(1));
+      second = ctx.store.refresh(true);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(fullListings).toBe(1);
+      release();
+      await Promise.all([first, second]);
+      expect(ctx.store.contacts().map((e) => e.contact!.id).sort()).toEqual(["one", "two"]);
+      expect(fullListings).toBe(1);
+    } finally {
+      release();
+      await Promise.allSettled([settledFirst, second]);
+    }
+  });
+
+  it.each(["add", "remove"] as const)("confirms the complete membership written by %s, including conflict retries", async (action) => {
+    for (const conflict of [false, true]) {
+      for (const mismatch of ["missing", "extra"] as const) {
+        const fake = new FakeICloud();
+        const href = fake.seed("group.vcf", groupCard("group", "Example", ["unrelated", "target"]));
+        fake.seed("target.vcf", vcard({ uid: "target", given: "Target" }));
+        let writes = 0;
+        const ctx = context(fake, async (url, init) => {
+          if (init.method === "PUT") {
+            writes++;
+            if (conflict && writes === 1) {
+              fake.seed("group.vcf", groupCard("group", "Example", ["unrelated", "target", "concurrent"]));
+              return new Response(null, { status: 412 });
+            }
+          }
+          if (init.method === "GET" && url === href && writes === (conflict ? 2 : 1)) {
+            const members = action === "add" ? ["target"] : [];
+            if (conflict && mismatch === "missing") members.push("unrelated");
+            if (mismatch === "extra") members.push("unrelated", ...(conflict ? ["concurrent"] : []), "unexpected");
+            return new Response(groupCard("group", "Example", members));
+          }
+          return fake.fetch(url, init);
+        });
+        await expect(handleGroups(ctx, { action, group: "group", contactIds: ["target"] })).rejects.toMatchObject({ code: "write_unconfirmed" });
+        expect(writes).toBe(conflict ? 2 : 1);
+        expect(ctx.store.size).toBe(0);
+      }
+    }
+  });
+
   it.each(["contact", "group"] as const)("marks acknowledged %s creates unconfirmed when readback is not trustworthy", async (kind) => {
     for (const result of ["missing", "malformed", "wrong-uid", "wrong-kind"] as const) {
       const fake = new FakeICloud();

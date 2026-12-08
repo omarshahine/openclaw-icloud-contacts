@@ -387,7 +387,7 @@ export async function handleGroups(ctx: Context, raw: GroupsParams) {
       const g = resolveGroup(ctx, p.group);
       const ids = await validContactIds(ctx, p.contactIds);
       const entry = await writableGroupEntry(ctx, ctx.store.groupEntries().find((e) => e.group!.id === g.id)!, g.id);
-      const current = new Set(entry.group.memberIds);
+      let current = new Set(entry.group.memberIds);
       for (const id of ids) p.action === "add" ? current.add(id) : current.delete(id);
       const vcard = setGroupMembers(entry.text, [...current]);
       try {
@@ -398,6 +398,7 @@ export async function handleGroups(ctx: Context, raw: GroupsParams) {
           const cur2 = new Set(fe.group.memberIds);
           for (const id of ids) p.action === "add" ? cur2.add(id) : cur2.delete(id);
           await writeExistingContact(ctx, () => ctx.session.client.put(entry.href, setGroupMembers(fe.text, [...cur2]), { ifMatch: fe.etag }));
+          current = cur2;
         } else throw err;
       }
       let updated: Entry;
@@ -406,7 +407,7 @@ export async function handleGroups(ctx: Context, raw: GroupsParams) {
         updated = ctx.store.upsertLocal(entry.href, stored.etag, stored.text);
         if (updated.group?.id !== g.id) throw new Error("Group identity changed");
         const members = new Set(updated.group.memberIds);
-        if (!ids.every((id) => p.action === "add" ? members.has(id) : !members.has(id))) {
+        if (members.size !== current.size || ![...current].every((id) => members.has(id))) {
           throw new Error("Group membership change could not be confirmed");
         }
       } catch {
