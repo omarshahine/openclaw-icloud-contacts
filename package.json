@@ -12,7 +12,7 @@
       "./dist/index.js"
     ],
     "compat": {
-      "pluginApi": ">=2026.6.5",
+      "pluginApi": ">=2026.6.5 <2027.0.0",
       "minGatewayVersion": "2026.6.5"
     },
     "install": {
