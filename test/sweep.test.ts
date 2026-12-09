@@ -332,6 +332,18 @@ describe("follow-up regressions", () => {
 });
 
 describe("release and installation regressions", () => {
+  it("keeps host compatibility metadata aligned with the npm peer range", () => {
+    const manifest = JSON.parse(readFileSync(resolve("package.json"), "utf8"));
+    const peerRange = manifest.peerDependencies.openclaw;
+    expect(peerRange).toBe("^2026.6.5");
+    const minimum = peerRange.slice(1);
+    const nextMajor = Number(minimum.split(".")[0]) + 1;
+    const supportedRange = `>=${minimum} <${nextMajor}.0.0`;
+    expect(manifest.openclaw.compat.pluginApi).toBe(supportedRange);
+    expect(manifest.openclaw.compat.minGatewayVersion).toBe(minimum);
+    expect(manifest.openclaw.install.minHostVersion).toBe(supportedRange);
+  });
+
   function fixture() {
     const root = mkdtempSync(join(tmpdir(), "contacts-version-test-"));
     mkdirSync(join(root, "scripts"));
