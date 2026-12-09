@@ -341,7 +341,8 @@ describe("release and installation regressions", () => {
     const supportedRange = `>=${minimum} <${nextMajor}.0.0`;
     expect(manifest.openclaw.compat.pluginApi).toBe(supportedRange);
     expect(manifest.openclaw.compat.minGatewayVersion).toBe(minimum);
-    expect(manifest.openclaw.install.minHostVersion).toBe(supportedRange);
+    // The installer accepts a single floor; compat.pluginApi carries the upper bound.
+    expect(manifest.openclaw.install.minHostVersion).toBe(`>=${minimum}`);
   });
 
   function fixture() {

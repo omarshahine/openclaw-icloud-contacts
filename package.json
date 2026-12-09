@@ -19,7 +19,7 @@
       "npmSpec": "openclaw-icloud-contacts",
       "clawhubSpec": "clawhub:openclaw-icloud-contacts",
       "defaultChoice": "clawhub",
-      "minHostVersion": ">=2026.6.5 <2027.0.0"
+      "minHostVersion": ">=2026.6.5"
     },
     "release": {
       "publishToClawHub": true,
