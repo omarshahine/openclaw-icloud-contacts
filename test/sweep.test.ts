@@ -391,6 +391,13 @@ describe("release and installation regressions", () => {
     expect(build).toBeLessThan(login);
   });
 
+  it("uses the tested Node major for the ClawHub publishing build", () => {
+    const workflowMajor = (file: string) => readFileSync(resolve(".github/workflows", file), "utf8").match(/node-version:\s*(\d+)/)?.[1];
+    const ciMajor = workflowMajor("ci.yml");
+    expect(ciMajor).toBeDefined();
+    expect(workflowMajor("publish-clawhub.yml")).toBe(ciMajor);
+  });
+
   it.each(["ci.yml", "plugin-inspector.yml"])("requires reproducible dependency installation in %s", (file) => {
     expect(readFileSync(resolve(".github/workflows", file), "utf8")).toContain("run: npm ci");
     expect(readFileSync(resolve(".gitignore"), "utf8").split("\n")).not.toContain("package-lock.json");
