@@ -64,7 +64,7 @@
     "@sinclair/typebox": "^0.34.49"
   },
   "peerDependencies": {
-    "openclaw": "^2026.12.23"
+    "openclaw": "^2026.6.5"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
